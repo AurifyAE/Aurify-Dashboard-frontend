@@ -4,15 +4,18 @@ import React, { useState, useEffect, Suspense } from 'react';
 import DashboardShell from '@/components/dashboard/DashboardShell';
 import MyScreensTab from './MyScreensTab';
 import ScreenBuilderTab from './ScreenBuilderTab';
-import ThemeMarketplaceTab from './ThemeMarketplaceTab';
-import MerchantProfileTab from './MerchantProfileTab';
 import OthersScreensTab from './OthersScreensTab';
 import NewsManagementTab from './NewsManagementTab';
-import { Monitor, Tv, Palette, Settings2, Tv2, Newspaper } from 'lucide-react';
+import { Monitor, Tv } from 'lucide-react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { marketplaceApi, type Merchant } from '@/lib/api/marketplace';
 
-type TabId = 'my-screens' | 'builder' | 'themes' | 'profile' | 'others' | 'news';
+const TAB_IDS = ['my-screens', 'builder', 'others', 'news'] as const;
+type TabId = (typeof TAB_IDS)[number];
+
+function isTabId(value: string | null): value is TabId {
+  return value !== null && (TAB_IDS as readonly string[]).includes(value);
+}
 
 function ScreenConsoleContent() {
   const router = useRouter();
@@ -31,15 +34,12 @@ function ScreenConsoleContent() {
       .catch((err) => console.error('Failed to fetch merchant details:', err));
   }, []);
 
-  // Sync tab and layoutId from query parameter if provided (e.g. /dashboard/screen-builder?tab=themes)
+  // Sync tab and layoutId from query parameter if provided (e.g. /dashboard/screen-builder?tab=news)
   useEffect(() => {
     const tabParam = searchParams.get('tab');
     const layoutIdParam = searchParams.get('layoutId');
-    if (
-      tabParam &&
-      ['my-screens', 'builder', 'themes', 'profile', 'others', 'news'].includes(tabParam)
-    ) {
-      setActiveTab(tabParam as TabId);
+    if (isTabId(tabParam)) {
+      setActiveTab(tabParam);
     }
     if (layoutIdParam) {
       setEditingLayoutId(layoutIdParam);
@@ -80,27 +80,6 @@ function ScreenConsoleContent() {
     router.push(`?${params.toString()}`);
   };
 
-  const tabsConfig = [
-    {
-      id: 'my-screens' as TabId,
-      label: 'My Screens',
-      description: 'Manage your active TV displays',
-      icon: Monitor,
-    },
-    {
-      id: 'news' as TabId,
-      label: 'News Management',
-      description: 'Control tickers and announcements',
-      icon: Newspaper,
-    },
-    {
-      id: 'others' as TabId,
-      label: 'Showroom Screens',
-      description: 'Live showroom TV broadcasts',
-      icon: Tv2,
-    },
-  ];
-
   return (
     <DashboardShell>
       <div className="space-y-6">
@@ -140,7 +119,11 @@ function ScreenConsoleContent() {
 
         <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm min-h-[500px]">
           {activeTab === 'my-screens' && (
-            <MyScreensTab onEditLayout={handleEditLayout} onCreateNew={handleCreateNew} />
+            <MyScreensTab
+              onEditLayout={handleEditLayout}
+              onCreateNew={handleCreateNew}
+              merchant={merchant}
+            />
           )}
 
           {activeTab === 'builder' && (
@@ -156,8 +139,6 @@ function ScreenConsoleContent() {
           )}
 
           {activeTab === 'news' && <NewsManagementTab />}
-
-          {activeTab === 'profile' && <MerchantProfileTab />}
 
           {activeTab === 'others' && <OthersScreensTab />}
         </div>

@@ -1,43 +1,52 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { marketplaceApi, type ScreenLayout } from '@/lib/api/marketplace';
+import { marketplaceApi, type Merchant, type ScreenLayout } from '@/lib/api/marketplace';
 import {
   Check,
   Copy,
   ExternalLink,
+  History,
   Loader2,
   Monitor,
-  MoreVertical,
   Pencil,
-  Play,
   Plus,
   Rocket,
   Trash2,
 } from 'lucide-react';
 import Swal from 'sweetalert2';
+import VersionHistoryModal from './my-screens/VersionHistoryModal';
+import { escapeHtml, publishErrorMessage } from './my-screens/utils';
+import { layoutAssignedDevices } from './builder/draft';
 
 interface MyScreensTabProps {
   onEditLayout: (layoutId: string) => void;
   onCreateNew: () => void;
+  /** Current merchant (from marketplaceApi.myMerchant()); used for plan usage limits. */
+  merchant?: Merchant | null;
 }
 
-// Removed MiniScreenPreview component
-
-export default function MyScreensTab({ onEditLayout, onCreateNew }: MyScreensTabProps) {
+export default function MyScreensTab({ onEditLayout, onCreateNew, merchant }: MyScreensTabProps) {
   const [layouts, setLayouts] = useState<ScreenLayout[]>([]);
   const [loading, setLoading] = useState(true);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [publishingId, setPublishingId] = useState<string | null>(null);
+  const [historyLayout, setHistoryLayout] = useState<ScreenLayout | null>(null);
 
-  const load = () => {
-    setLoading(true);
+  /** Fetch the screens. `silent` refreshes in place without the full loading state. */
+  const load = (silent = false) => {
+    if (!silent) setLoading(true);
+    setError('');
     marketplaceApi
       .layouts()
       .then(setLayouts)
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
   };
+
+  const maxScreens = merchant ? merchant.maxScreens || 1 : null;
+  const limitReached = maxScreens !== null && !loading && layouts.length >= maxScreens;
 
   useEffect(() => {
     load();
@@ -66,16 +75,30 @@ export default function MyScreensTab({ onEditLayout, onCreateNew }: MyScreensTab
     }
   };
 
-  const handleDelete = async (layoutId: string, name: string) => {
-    const result = await Swal.fire({
-      title: 'Delete Screen?',
-      text: `Are you sure you want to delete "${name}"? This action cannot be undone.`,
-      icon: 'warning',
-      showCancelButton: true,
-      confirmButtonColor: '#ef4444',
-      cancelButtonColor: '#64748b',
-      confirmButtonText: 'Yes, delete it!',
-    });
+  const handleDelete = async (layout: ScreenLayout) => {
+    const { layoutId, name } = layout;
+    const isLive = layout.status === 'published';
+    const result = await Swal.fire(
+      isLive
+        ? {
+            title: 'Delete live screen?',
+            text: `"${name}" is live right now. Deleting it takes the TV screen at ${liveUrl(layout)} offline immediately. This action cannot be undone.`,
+            icon: 'warning',
+            showCancelButton: true,
+            confirmButtonColor: '#ef4444',
+            cancelButtonColor: '#64748b',
+            confirmButtonText: 'Yes, take it offline and delete',
+          }
+        : {
+            title: 'Delete Screen?',
+            text: `Are you sure you want to delete "${name}"? This action cannot be undone.`,
+            icon: 'warning',
+            showCancelButton: true,
+            confirmButtonColor: '#ef4444',
+            cancelButtonColor: '#64748b',
+            confirmButtonText: 'Yes, delete it!',
+          }
+    );
 
     if (result.isConfirmed) {
       try {
@@ -95,6 +118,40 @@ export default function MyScreensTab({ onEditLayout, onCreateNew }: MyScreensTab
     }
   };
 
+  const handlePublish = async (layout: ScreenLayout) => {
+    const isUpdate = layout.status === 'published';
+    const confirm = await Swal.fire({
+      title: isUpdate ? 'Publish changes?' : 'Publish screen?',
+      text: isUpdate
+        ? `The TV showing "${layout.name}" will switch to your latest saved version.`
+        : `"${layout.name}" will go live and get a public TV URL.`,
+      icon: 'question',
+      showCancelButton: true,
+      confirmButtonColor: '#2563eb',
+      cancelButtonColor: '#64748b',
+      confirmButtonText: isUpdate ? 'Publish changes' : 'Publish',
+    });
+    if (!confirm.isConfirmed) return;
+
+    setPublishingId(layout.layoutId);
+    try {
+      const result = await marketplaceApi.publishLayout(layout.layoutId, {
+        assignedDevices: layoutAssignedDevices(layout),
+      });
+      const url = result?.liveUrl || liveUrl(layout);
+      Swal.fire({
+        title: isUpdate ? 'Changes are live' : 'Screen is live',
+        html: `<p>Your TV screen is live at:</p><p style="margin-top:8px"><a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" style="color:#2563eb;word-break:break-all">${escapeHtml(url)}</a></p>`,
+        icon: 'success',
+      });
+      load(true);
+    } catch (err) {
+      Swal.fire('Publish failed', publishErrorMessage(err), 'error');
+    } finally {
+      setPublishingId(null);
+    }
+  };
+
   const liveUrl = (layout: any) => {
     const isLocal = typeof window !== 'undefined' && window.location.hostname === 'localhost';
     const baseUrl = isLocal ? 'http://localhost:3000' : 'https://screen.aurify.ae';
@@ -111,13 +168,37 @@ export default function MyScreensTab({ onEditLayout, onCreateNew }: MyScreensTab
             Manage your published and draft TV screens.
           </p>
         </div>
-        <button
-          onClick={onCreateNew}
-          className="flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-blue-700 transition-all cursor-pointer"
-        >
-          <Plus className="h-4 w-4" />
-          New Screen
-        </button>
+        <div className="flex flex-col items-start gap-1.5 sm:items-end">
+          <div className="flex items-center gap-3">
+            {maxScreens !== null && !loading && (
+              <span
+                data-testid="screen-usage"
+                className={`rounded-full border px-3 py-1 text-xs font-semibold ${
+                  limitReached
+                    ? 'border-amber-200 bg-amber-50 text-amber-700'
+                    : 'border-slate-200 bg-slate-50 text-slate-600'
+                }`}
+              >
+                {layouts.length} of {maxScreens} screens used
+              </span>
+            )}
+            <button
+              onClick={onCreateNew}
+              disabled={limitReached}
+              aria-describedby={limitReached ? 'screen-limit-reason' : undefined}
+              className="flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-blue-700 transition-all cursor-pointer disabled:cursor-not-allowed disabled:bg-slate-300 disabled:shadow-none"
+            >
+              <Plus className="h-4 w-4" />
+              New Screen
+            </button>
+          </div>
+          {limitReached && (
+            <p id="screen-limit-reason" className="text-xs text-amber-700">
+              Your plan allows {maxScreens} {maxScreens === 1 ? 'screen' : 'screens'}. Delete a
+              screen or contact support to upgrade.
+            </p>
+          )}
+        </div>
       </div>
 
       {error && (
@@ -140,7 +221,8 @@ export default function MyScreensTab({ onEditLayout, onCreateNew }: MyScreensTab
           </p>
           <button
             onClick={onCreateNew}
-            className="mt-4 flex items-center gap-2 rounded-xl bg-blue-600 px-6 py-2.5 text-sm font-bold text-white hover:bg-blue-700 transition-all cursor-pointer"
+            disabled={limitReached}
+            className="mt-4 flex items-center gap-2 rounded-xl bg-blue-600 px-6 py-2.5 text-sm font-bold text-white hover:bg-blue-700 transition-all cursor-pointer disabled:cursor-not-allowed disabled:bg-slate-300"
           >
             <Rocket className="h-4 w-4" />
             Open Screen Builder
@@ -152,6 +234,7 @@ export default function MyScreensTab({ onEditLayout, onCreateNew }: MyScreensTab
             const url = liveUrl(layout);
             const isPublished = layout.status === 'published';
             const hasPendingChanges = isPublished && Boolean(layout.hasUnpublishedChanges);
+            const isPublishing = publishingId === layout.layoutId;
             return (
               <div
                 key={layout.layoutId}
@@ -284,7 +367,7 @@ export default function MyScreensTab({ onEditLayout, onCreateNew }: MyScreensTab
                       Edit
                     </button>
                     <button
-                      onClick={() => handleDelete(layout.layoutId, layout.name)}
+                      onClick={() => handleDelete(layout)}
                       className="btn-secondary px-3 !border-red-200 !text-red-600 hover:!bg-red-600 hover:!text-white hover:!border-red-600 cursor-pointer transition-all"
                       title="Delete Screen"
                     >
@@ -292,6 +375,15 @@ export default function MyScreensTab({ onEditLayout, onCreateNew }: MyScreensTab
                       Delete
                     </button>
 
+                    {isPublished && (
+                      <button
+                        onClick={() => setHistoryLayout(layout)}
+                        className="btn-secondary col-span-2 cursor-pointer justify-center hover:!bg-slate-100 hover:!text-blue-600 hover:!border-blue-300 transition-all"
+                      >
+                        <History className="h-3.5 w-3.5" />
+                        Version history
+                      </button>
+                    )}
                     {hasPendingChanges && (
                       <a
                         href={url}
@@ -305,11 +397,20 @@ export default function MyScreensTab({ onEditLayout, onCreateNew }: MyScreensTab
                     )}
                     {!isPublished || hasPendingChanges ? (
                       <button
-                        onClick={() => onEditLayout(layout.layoutId)}
-                        className="btn-primary cursor-pointer justify-center col-span-2 hover:!brightness-110 hover:!shadow-md transition-all active:scale-[0.99]"
+                        onClick={() => handlePublish(layout)}
+                        disabled={publishingId !== null}
+                        className="btn-primary cursor-pointer justify-center col-span-2 hover:!brightness-110 hover:!shadow-md transition-all active:scale-[0.99] disabled:cursor-not-allowed"
                       >
-                        <Rocket className="h-3.5 w-3.5" />
-                        {hasPendingChanges ? 'Publish Changes' : 'Publish'}
+                        {isPublishing ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Rocket className="h-3.5 w-3.5" />
+                        )}
+                        {isPublishing
+                          ? 'Publishing...'
+                          : hasPendingChanges
+                            ? 'Publish Changes'
+                            : 'Publish'}
                       </button>
                     ) : (
                       <a
@@ -328,6 +429,18 @@ export default function MyScreensTab({ onEditLayout, onCreateNew }: MyScreensTab
             );
           })}
         </div>
+      )}
+
+      {historyLayout && (
+        <VersionHistoryModal
+          key={historyLayout.layoutId}
+          layout={historyLayout}
+          onClose={() => setHistoryLayout(null)}
+          onRestored={() => {
+            setHistoryLayout(null);
+            load(true);
+          }}
+        />
       )}
     </div>
   );
