@@ -52,6 +52,8 @@ export interface ScreenLayout {
   widgets: string[];
   styles: Record<string, unknown>;
   status: 'draft' | 'published' | 'archived';
+  /** Published screen with saved edits that are not live on the TV yet. */
+  hasUnpublishedChanges?: boolean;
   body?: Record<string, unknown>;
   header?: Record<string, unknown>;
   footer?: Record<string, unknown>;

@@ -151,6 +151,7 @@ export default function MyScreensTab({ onEditLayout, onCreateNew }: MyScreensTab
           {layouts.map((layout) => {
             const url = liveUrl(layout);
             const isPublished = layout.status === 'published';
+            const hasPendingChanges = isPublished && Boolean(layout.hasUnpublishedChanges);
             return (
               <div
                 key={layout.layoutId}
@@ -267,6 +268,12 @@ export default function MyScreensTab({ onEditLayout, onCreateNew }: MyScreensTab
                     </div>
                   )}
 
+                  {hasPendingChanges && (
+                    <div className="-mt-3 mb-5 text-xs font-medium text-amber-700 bg-amber-50 p-3 rounded-xl border border-amber-200">
+                      You have saved changes that are not live yet. Publish to update the TV screen.
+                    </div>
+                  )}
+
                   {/* Actions */}
                   <div className="mt-auto grid grid-cols-2 gap-2">
                     <button
@@ -285,13 +292,24 @@ export default function MyScreensTab({ onEditLayout, onCreateNew }: MyScreensTab
                       Delete
                     </button>
 
-                    {!isPublished ? (
+                    {hasPendingChanges && (
+                      <a
+                        href={url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="btn-secondary col-span-2 justify-center !bg-blue-50 !text-blue-700 !border-blue-200 hover:!bg-blue-600 hover:!text-white hover:!border-blue-600 transition-all shadow-xs hover:shadow-md"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        View Live
+                      </a>
+                    )}
+                    {!isPublished || hasPendingChanges ? (
                       <button
                         onClick={() => onEditLayout(layout.layoutId)}
                         className="btn-primary cursor-pointer justify-center col-span-2 hover:!brightness-110 hover:!shadow-md transition-all active:scale-[0.99]"
                       >
                         <Rocket className="h-3.5 w-3.5" />
-                        Publish
+                        {hasPendingChanges ? 'Publish Changes' : 'Publish'}
                       </button>
                     ) : (
                       <a

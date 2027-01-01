@@ -246,21 +246,6 @@ const TVPreviewRenderer = ({
           left: 0,
         }}
       >
-        <div
-          style={{
-            position: 'absolute',
-            top: 0,
-            left: 0,
-            zIndex: 9999,
-            background: 'red',
-            color: 'white',
-            padding: '10px',
-            fontSize: '24px',
-            fontWeight: 'bold',
-          }}
-        >
-          SCREEN : {enhancedData?.layout?.selectedLayout}
-        </div>
         {enhancedData?.layout?.selectedLayout === 'theme3' ? (
           <Theme3Layout
             data={enhancedData}
@@ -947,7 +932,12 @@ export default function ScreenBuilderTab({
       params.set('layoutId', saved.layoutId);
       router.push(`?${params.toString()}`);
       await load();
-      showMessage('Draft saved successfully.', 'success');
+      showMessage(
+        saved.status === 'published'
+          ? 'Changes saved. The TV keeps showing the current version until you click Go Live.'
+          : 'Draft saved successfully.',
+        'success'
+      );
     } catch (err: any) {
       const msg = err?.response?.data?.message || err?.message || 'Save failed. Please try again.';
       showMessage(msg, 'error');
