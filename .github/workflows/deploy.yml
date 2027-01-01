@@ -46,6 +46,8 @@ jobs:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
+          # Default is 10m, which npm ci on the Lightsail instance can exceed.
+          command_timeout: 30m
           script: |
             set -e
 
@@ -61,7 +63,10 @@ jobs:
 
             npm ci
 
-            npm run build
+            # No rebuild here: the .next output built in the "Verify Build" step (with the
+            # same secrets) is uploaded by "Upload Project". Rebuilding on the small server
+            # took over 10 minutes and left .next half-written when it was killed.
+            test -f .next/BUILD_ID || { echo "Missing .next build output from CI"; exit 1; }
 
             if pm2 describe aurify-frontend > /dev/null; then
               pm2 reload aurify-frontend --update-env
