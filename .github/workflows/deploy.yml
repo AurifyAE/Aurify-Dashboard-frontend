@@ -5,6 +5,11 @@ on:
     branches:
       - main
 
+# Never run two deploys against the server at the same time.
+concurrency:
+  group: deploy-frontend
+  cancel-in-progress: true
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -22,7 +27,8 @@ jobs:
       - name: Install Dependencies
         run: npm ci
 
-      - name: Verify Build
+      # NEXT_PUBLIC_* values are baked into the bundle here, so the server needs no .env.
+      - name: Build
         env:
           NEXT_PUBLIC_BACKEND_URL: ${{ secrets.NEXT_PUBLIC_BACKEND_URL }}
           NEXT_PUBLIC_URL: ${{ secrets.NEXT_PUBLIC_URL }}
@@ -31,51 +37,78 @@ jobs:
           NEXT_PUBLIC_SOCKET_SECRET_KEY: ${{ secrets.NEXT_PUBLIC_SOCKET_SECRET_KEY }}
         run: npm run build
 
-      # The server runs `npm ci` itself, so don't upload ~900MB of node_modules.
-      - name: Trim Upload
-        run: rm -rf node_modules .next/cache
+      # Standalone output (next.config.ts: output 'standalone') is a self-contained server
+      # with only the packages it needs (~90MB). The 1 GB server runs it as-is: no npm ci,
+      # no next build, which previously exhausted its memory and froze it.
+      - name: Package Release
+        run: |
+          rm -rf release
+          mkdir -p release/.next
+          cp -R .next/standalone/. release/
+          cp -R .next/static release/.next/static
+          cp -R public release/public
+          test -f release/server.js
+          du -sh release
 
-      - name: Upload Project
+      - name: Upload Release
         uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
-          source: '.'
-          target: '/var/www/Aurify_Dashboard/frontend'
+          source: 'release'
+          target: '/var/www/Aurify_Dashboard/frontend-release'
+          strip_components: 1
+          rm: true
 
-      - name: Deploy on Lightsail
+      - name: Activate Release
         uses: appleboy/ssh-action@v1.2.0
         with:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
-          # Default is 10m, which npm ci on the Lightsail instance can exceed.
-          command_timeout: 30m
+          command_timeout: 10m
           script: |
             set -e
+            cd /var/www/Aurify_Dashboard
 
-            cd /var/www/Aurify_Dashboard/frontend
+            test -f frontend-release/server.js || { echo "Uploaded release is missing server.js"; exit 1; }
 
-            cat > .env <<EOF
-            NEXT_PUBLIC_BACKEND_URL=${{ secrets.NEXT_PUBLIC_BACKEND_URL }}
-            NEXT_PUBLIC_URL=${{ secrets.NEXT_PUBLIC_URL }}
-            NEXT_PUBLIC_API_KEY=${{ secrets.NEXT_PUBLIC_API_KEY }}
-            NEXT_PUBLIC_ADMIN_ID=${{ secrets.NEXT_PUBLIC_ADMIN_ID }}
-            NEXT_PUBLIC_SOCKET_SECRET_KEY=${{ secrets.NEXT_PUBLIC_SOCKET_SECRET_KEY }}
-            EOF
+            start_app() {
+              pm2 delete aurify-frontend >/dev/null 2>&1 || true
+              cd "/var/www/Aurify_Dashboard/$1"
+              PORT=3000 HOSTNAME=0.0.0.0 NODE_ENV=production \
+                pm2 start server.js --name aurify-frontend --max-memory-restart 450M
+              cd /var/www/Aurify_Dashboard
+            }
 
-            npm ci
+            healthy() {
+              for i in $(seq 1 30); do
+                if curl -fsS -o /dev/null http://127.0.0.1:3000/login; then return 0; fi
+                sleep 2
+              done
+              return 1
+            }
 
-            # No rebuild here: the .next output built in the "Verify Build" step (with the
-            # same secrets) is uploaded by "Upload Project". Rebuilding on the small server
-            # took over 10 minutes and left .next half-written when it was killed.
-            test -f .next/BUILD_ID || { echo "Missing .next build output from CI"; exit 1; }
+            # Keep the previous release so a failed start can be rolled back.
+            rm -rf frontend-prev
+            if [ -d frontend-app ]; then mv frontend-app frontend-prev; fi
+            mv frontend-release frontend-app
 
-            if pm2 describe aurify-frontend > /dev/null; then
-              pm2 reload aurify-frontend --update-env
-            else
-              pm2 start npm --name aurify-frontend -- start
+            start_app frontend-app
+            if healthy; then
+              pm2 save
+              echo "Frontend is live."
+              exit 0
             fi
 
-            pm2 save
+            echo "New release failed its health check:"
+            pm2 logs aurify-frontend --lines 50 --nostream || true
+
+            if [ -f frontend-prev/server.js ]; then
+              echo "Rolling back to the previous release."
+              rm -rf frontend-failed && mv frontend-app frontend-failed && mv frontend-prev frontend-app
+              start_app frontend-app
+              healthy && pm2 save
+            fi
+            exit 1
