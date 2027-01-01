@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useMemo, useState, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 
@@ -41,6 +41,27 @@ import {
 import toast from 'react-hot-toast';
 import Loader from '@/components/loader/loader';
 import { getDefaultColumns, WIDGET_LABEL_MAP } from '@/lib/layoutUtils';
+import {
+  applyThemeSwitch,
+  buildPreviewData,
+  clearLocalDraft,
+  colorCategoriesForTheme,
+  defaultDraft,
+  GLOBAL_COLORS_TITLE,
+  getStepStatuses,
+  hasThemeCustomizations,
+  layoutToDraft,
+  normalizeDraft,
+  parseAssignedDevices,
+  readLocalDraft,
+  serializeDraft,
+  shouldOfferLocalDraft,
+  THEME_DEFAULTS,
+  writeLocalDraft,
+  type DraftState,
+} from './builder/draft';
+import { confirmDiscardChanges, confirmRestoreDraft, confirmThemeSwitch } from './builder/dialogs';
+import { useBeforeUnloadWarning } from './builder/useBeforeUnloadWarning';
 
 const WIDGETS = ['Spot Rates', 'Commodity Table', 'News', 'Clock', 'Date', 'Footer'];
 
@@ -114,62 +135,6 @@ const STEPS = [
   { id: 4, label: 'Go Live', icon: Monitor },
 ];
 
-type DraftState = {
-  layoutId: string;
-  name: string;
-  screenSlug: string;
-  selectedLayout: string;
-  themeId: string;
-  widgets: string[];
-  sectionOrder: string[];
-  assignedDevices: string;
-  colorOverride: Record<string, string>;
-  showLogo: boolean;
-  showName: boolean;
-  logoUrl?: string;
-  backgroundUrl?: string;
-  newsHeading?: string;
-  selectedClocks: string[];
-  leftColumnOrder: string[];
-  rightColumnOrder: string[];
-};
-
-const defaultDraft: DraftState = {
-  layoutId: '',
-  name: 'Main Showroom Screen',
-  screenSlug: 'main',
-  selectedLayout: 'theme1',
-  themeId: '',
-  widgets: ['Spot Rates', 'Commodity Table', 'News', 'Clock', 'Date', 'Footer'],
-  sectionOrder: ['header', 'spotRates', 'commodities', 'news'],
-  assignedDevices: 'TV 1, TV 2',
-  leftColumnOrder: ['logo', 'commodityTable'],
-  rightColumnOrder: ['systemClock', 'worldClock', 'spotRates', 'footer'],
-  colorOverride: {
-    primary: '#d4a017',
-    secondary: '#111827',
-    accent: '#38bdf8',
-    backgroundColor: '#140b10',
-    tableHeaderBg: '#280f05',
-    tableRowBg: '#140802',
-    tableText: '#ffffff',
-    buyBg: '#280f05',
-    buyText: '#20c997',
-    sellBg: '#280f05',
-    sellText: '#ff4d4d',
-    clockText: '#ffffff',
-    newsBg: '#111827',
-    newsText: '#ffffff',
-    poweredByText: '#ffffff',
-    useBlackLogo: 'false',
-  },
-  showLogo: true,
-  showName: true,
-  logoUrl: '',
-  backgroundUrl: '',
-  selectedClocks: ['india', 'uae', 'london'],
-};
-
 interface ScreenBuilderTabProps {
   editingLayoutId?: string;
   setEditingLayoutId: (id: string | undefined) => void;
@@ -201,33 +166,7 @@ const TVPreviewRenderer = ({
     return () => ro.disconnect();
   }, []);
 
-  const enhancedData = {
-    ...data,
-    layout: {
-      ...data.layout,
-      styles: {
-        ...(data.layout?.styles || {}),
-        colorOverride: data.layout?.colorOverride || data.layout?.styles?.colorOverride,
-        showLogo: data.layout?.showLogo,
-        showName: data.layout?.showName,
-        selectedClocks: data.layout?.selectedClocks || data.layout?.styles?.selectedClocks,
-        leftColumnOrder: data.layout?.leftColumnOrder || data.layout?.styles?.leftColumnOrder,
-        rightColumnOrder: data.layout?.rightColumnOrder || data.layout?.styles?.rightColumnOrder,
-      },
-    },
-    merchant: {
-      ...data.merchant,
-      logo: data.layout?.logoUrl || data.merchant?.logo,
-      companyName: data.layout?.newsHeading || data.merchant?.companyName,
-    },
-    theme: {
-      ...data.theme,
-      customizations: {
-        ...data.theme?.customizations,
-        backgroundUrl: data.layout?.backgroundUrl || data.theme?.customizations?.backgroundUrl,
-      },
-    },
-  };
+  const enhancedData = buildPreviewData(data);
 
   return (
     <div
@@ -273,113 +212,13 @@ const TVPreviewRenderer = ({
   );
 };
 
-const COLOR_CATEGORIES = [
-  {
-    title: 'Table Settings',
-    requiredWidget: 'Commodity Table',
-    colors: [
-      { key: 'tableHeaderBg', label: 'Header Bg' },
-      { key: 'tableRowBg', label: 'Row Bg' },
-      { key: 'tableText', label: 'Text' },
-    ],
-  },
-  {
-    title: 'Spot Rate Settings',
-    requiredWidget: 'Spot Rates',
-    colors: [
-      { key: 'panelBg', label: 'Panel Bg' },
-      { key: 'panelText', label: 'Text Color' },
-    ],
-  },
-  {
-    title: 'System Clock Settings',
-    requiredWidget: 'Date',
-    colors: [{ key: 'dateText', label: 'Clock Text' }],
-  },
-  {
-    title: 'World Clocks Settings',
-    requiredWidget: 'Clock',
-    colors: [{ key: 'clockText', label: 'Clock Text' }],
-  },
-  {
-    title: 'Footer Settings',
-    requiredWidget: 'Footer',
-    colors: [
-      { key: 'poweredByText', label: 'Powered By Text' },
-      { key: 'useBlackLogo', label: 'Black Logo', type: 'checkbox' },
-    ],
-  },
-  {
-    title: 'News Settings',
-    requiredWidget: 'News',
-    colors: [
-      { key: 'newsBg', label: 'Background' },
-      { key: 'newsText', label: 'Text' },
-      { key: 'newsTitleText', label: 'Title Text' },
-      { key: 'newsTitleBg', label: 'Title Bg' },
-    ],
-  },
-];
-
-const THEME_DEFAULTS: Record<string, Record<string, string>> = {
-  theme1: {
-    primary: '#d4a017',
-    secondary: '#111827',
-    accent: '#38bdf8',
-    backgroundColor: '#140b10',
-    tableHeaderBg: '#280f05',
-    tableRowBg: '#140802',
-    tableText: '#ffffff',
-    buyBg: '#280f05',
-    buyText: '#20c997',
-    sellBg: '#280f05',
-    sellText: '#ff4d4d',
-    clockText: '#000000',
-    poweredByText: '#000',
-    newsBg: '#111827',
-    newsText: '#ffffff',
-  },
-  theme2: {
-    primary: '#d4a017',
-    secondary: '#111827',
-    accent: '#38bdf8',
-    backgroundColor: '#000000',
-    tableHeaderBg: '#1c170f',
-    tableRowBg: '#0f0c08',
-    tableText: '#ffffff',
-    buyBg: '#000000',
-    buyText: '#ffffff',
-    sellBg: '#000000',
-    sellText: '#ffffff',
-    clockText: '#ffffff',
-    newsBg: '#112251',
-    newsText: '#ffffff',
-  },
-  theme3: {
-    primary: '#d4a017',
-    secondary: '#111827',
-    accent: '#38bdf8',
-    backgroundColor: '#000000',
-    tableHeaderBg: '#280f05',
-    tableRowBg: '#1a0903',
-    tableText: '#ffffff',
-    buyBg: '#000000',
-    buyText: '#ffffff',
-    sellBg: '#000000',
-    sellText: '#ffffff',
-    clockText: '#ffc983',
-    newsBg: '#000000',
-    newsText: '#d4a017',
-  },
-};
-
 export default function ScreenBuilderTab({
   editingLayoutId,
   setEditingLayoutId,
   setActiveTab,
   onSaveSuccess,
 }: ScreenBuilderTabProps) {
-  const [openAccordion, setOpenAccordion] = useState<string | null>('Global Colors');
+  const [openAccordion, setOpenAccordion] = useState<string | null>(GLOBAL_COLORS_TITLE);
   const router = useRouter();
   const searchParams = useSearchParams();
   const queryLayoutId = searchParams.get('layoutId') || undefined;
@@ -393,8 +232,10 @@ export default function ScreenBuilderTab({
   const [news, setNews] = useState<any[]>([]);
   const [message, setMessage] = useState('');
   const [messageType, setMessageType] = useState<'info' | 'success' | 'error'>('info');
-  const [previewSize, setPreviewSize] = useState<'1920x1080' | '3840x2160'>('1920x1080');
   const [draft, setDraft] = useState<DraftState>(defaultDraft);
+  // Serialized copy of the last saved/loaded draft; the draft is dirty when it differs.
+  const [savedSnapshot, setSavedSnapshot] = useState<string | null>(null);
+  const [visitedSteps, setVisitedSteps] = useState<Set<number>>(() => new Set([step]));
   const [columnHistory, setColumnHistory] = useState<{ left: string[]; right: string[] }[]>([]);
   const [draggedSection, setDraggedSection] = useState<string | null>(null);
   const [draggedItem, setDraggedItem] = useState<{
@@ -482,19 +323,33 @@ export default function ScreenBuilderTab({
       }
     }
     setStepState(newStep);
+    setVisitedSteps((prev) => (prev.has(newStep) ? prev : new Set(prev).add(newStep)));
     const params = new URLSearchParams(searchParams.toString());
     params.set('step', newStep.toString());
     router.push(`?${params.toString()}`);
   };
 
+  const isDirty = useMemo(
+    () => !loading && savedSnapshot !== null && serializeDraft(draft) !== savedSnapshot,
+    [draft, savedSnapshot, loading]
+  );
+
+  useBeforeUnloadWarning(isDirty);
+
+  // Keep a local copy only while there are unsaved changes, stamped with when it was written.
   useEffect(() => {
-    if (isFirstLoad.current) return;
-    try {
-      localStorage.setItem('aurify-builder-draft', JSON.stringify(draft));
-    } catch (e) {
-      console.warn('Draft state could not be cached to localStorage (quota limit):', e);
-    }
-  }, [draft]);
+    if (isFirstLoad.current || loading) return;
+    if (isDirty) writeLocalDraft(draft);
+    else clearLocalDraft();
+  }, [draft, isDirty, loading]);
+
+  /** Resolves true when it is fine to leave the current draft (clean, or user discards). */
+  const confirmLeave = async (): Promise<boolean> => {
+    if (!isDirty) return true;
+    const discard = await confirmDiscardChanges();
+    if (discard) clearLocalDraft();
+    return discard;
+  };
 
   useEffect(() => {
     // Avoid checking slug prematurely during initial load before the draft is loaded
@@ -635,7 +490,10 @@ export default function ScreenBuilderTab({
     reader.readAsDataURL(file);
   };
 
-  const load = async () => {
+  const load = async (options: { ignoreLocalDraft?: boolean; layoutId?: string } = {}) => {
+    // After a save the props/query still hold the old id in this closure, so the caller
+    // passes the saved layout's id explicitly.
+    const targetLayoutId = options.layoutId || activeEditingLayoutId;
     setLoading(true);
     try {
       const [m, installed, savedLayouts, newsItems] = await Promise.all([
@@ -652,71 +510,34 @@ export default function ScreenBuilderTab({
       setColumnHistory([]);
 
       const currentThemeId = installed[0]?.themeId || '';
+      const localDraft = options.ignoreLocalDraft ? null : readLocalDraft();
 
-      let localDraft: DraftState | null = null;
-      try {
-        const stored = localStorage.getItem('aurify-builder-draft');
-        if (stored) localDraft = JSON.parse(stored);
-      } catch (e) {}
-
-      if (activeEditingLayoutId) {
-        const target = savedLayouts.find((l) => l.layoutId === activeEditingLayoutId);
+      if (targetLayoutId) {
+        const target = savedLayouts.find((l) => l.layoutId === targetLayoutId);
         if (target) {
-          if (localDraft && localDraft.layoutId === activeEditingLayoutId) {
-            setDraft({
-              ...defaultDraft,
-              ...localDraft,
-              layoutId: target.layoutId,
-              selectedClocks: localDraft.selectedClocks?.length
-                ? localDraft.selectedClocks
-                : defaultDraft.selectedClocks,
-            });
-          } else {
-            setDraft({
-              layoutId: target.layoutId,
-              name: target.name,
-              screenSlug: target.screenSlug,
-              selectedLayout: (target.header as any)?.layout || 'theme1',
-              newsHeading: (target.header as any)?.newsHeading || '',
-              themeId: target.themeId || currentThemeId,
-              widgets: target.widgets?.length ? target.widgets : defaultDraft.widgets,
-              sectionOrder: (target.body as any)?.sectionOrder || defaultDraft.sectionOrder,
-              assignedDevices: Array.isArray(target.assignedDevices)
-                ? target.assignedDevices.join(', ')
-                : target.assignedDevices || '',
-              colorOverride: (target.styles as any)?.colorOverride || defaultDraft.colorOverride,
-              showLogo: (target.styles as any)?.showLogo ?? true,
-              showName: (target.styles as any)?.showName ?? true,
-              logoUrl: (target.styles as any)?.logoUrl || '',
-              backgroundUrl: (target.styles as any)?.backgroundUrl || '',
-              selectedClocks: (target.styles as any)?.selectedClocks?.length
-                ? (target.styles as any).selectedClocks
-                : defaultDraft.selectedClocks,
-              leftColumnOrder:
-                (target.styles as any)?.leftColumnOrder ||
-                getDefaultColumns((target.header as any)?.layout || 'theme1').left,
-              rightColumnOrder:
-                (target.styles as any)?.rightColumnOrder ||
-                getDefaultColumns((target.header as any)?.layout || 'theme1').right,
-            });
+          const serverDraft = layoutToDraft(target, currentThemeId);
+          let nextDraft = serverDraft;
+          // Only offer the local copy when it is newer than the saved layout, and ask.
+          if (localDraft?.savedAt && shouldOfferLocalDraft(localDraft, target, serverDraft)) {
+            if (await confirmRestoreDraft(localDraft.savedAt)) {
+              nextDraft = normalizeDraft({ ...localDraft.draft, layoutId: target.layoutId });
+            } else {
+              clearLocalDraft();
+            }
           }
+          setDraft(nextDraft);
+          setSavedSnapshot(serializeDraft(serverDraft));
         }
       } else {
-        if (localDraft && !localDraft.layoutId) {
-          setDraft({
-            ...defaultDraft,
-            ...localDraft,
-            selectedClocks: localDraft.selectedClocks?.length
-              ? localDraft.selectedClocks
-              : defaultDraft.selectedClocks,
-          });
+        const freshDraft: DraftState = { ...defaultDraft, themeId: currentThemeId };
+        if (localDraft && !localDraft.draft.layoutId) {
+          // Unsaved new screen: nothing on the server to conflict with, so restore it.
+          setDraft(normalizeDraft(localDraft.draft));
         } else {
-          setDraft({
-            ...defaultDraft,
-            themeId: currentThemeId,
-          });
+          setDraft(freshDraft);
           setStep(1);
         }
+        setSavedSnapshot(serializeDraft(freshDraft));
       }
       isFirstLoad.current = false;
     } catch (err) {
@@ -729,6 +550,26 @@ export default function ScreenBuilderTab({
   useEffect(() => {
     load();
   }, [editingLayoutId, queryLayoutId]);
+
+  const loadedLayout = layouts.find((l) => l.layoutId === draft.layoutId);
+  const stepStatuses = getStepStatuses({
+    current: step,
+    step1Valid: validateStep1(false),
+    visited: visitedSteps,
+    isSavedLayout: Boolean(loadedLayout),
+    isLive: Boolean(
+      loadedLayout?.status === 'published' && !loadedLayout.hasUnpublishedChanges && !isDirty
+    ),
+  });
+
+  const selectTheme = async (themeId: string, themeLabel: string) => {
+    const isSameTheme = themeId === draft.selectedLayout;
+    const customized = hasThemeCustomizations(draft, columnHistory.length);
+    if (isSameTheme && !customized) return;
+    if (customized && !(await confirmThemeSwitch(themeLabel, isSameTheme))) return;
+    setColumnHistory([]);
+    setDraft((prev) => applyThemeSwitch(prev, themeId));
+  };
 
   const selectedTheme = themes.find((t) => t.themeId === draft.themeId);
   const themeColors = selectedTheme?.customizations as
@@ -851,7 +692,10 @@ export default function ScreenBuilderTab({
       layout: draft.selectedLayout,
       newsHeading: draft.newsHeading,
     },
-    body: { previewSize, sectionOrder: draft.sectionOrder },
+    body: {
+      sectionOrder: draft.sectionOrder,
+      assignedDevices: parseAssignedDevices(draft.assignedDevices),
+    },
     sidebar: {},
     footer: { ticker: 'enabled' },
     widgets: Array.from(new Set([...draft.widgets, 'Spot Rates', 'Commodity Table', 'Footer'])),
@@ -924,14 +768,17 @@ export default function ScreenBuilderTab({
     setSaving(true);
     try {
       const saved = await marketplaceApi.saveLayout(buildPayload(themeId));
-      setDraft((prev) => ({ ...prev, layoutId: saved.layoutId, themeId }));
+      const savedDraft: DraftState = { ...draft, layoutId: saved.layoutId, themeId };
+      clearLocalDraft();
+      setDraft(savedDraft);
+      setSavedSnapshot(serializeDraft(savedDraft));
       if (setEditingLayoutId) {
         setEditingLayoutId(saved.layoutId);
       }
       const params = new URLSearchParams(searchParams.toString());
       params.set('layoutId', saved.layoutId);
       router.push(`?${params.toString()}`);
-      await load();
+      await load({ ignoreLocalDraft: true, layoutId: saved.layoutId });
       showMessage(
         saved.status === 'published'
           ? 'Changes saved. The TV keeps showing the current version until you click Go Live.'
@@ -984,15 +831,14 @@ export default function ScreenBuilderTab({
       let layoutId = saved.layoutId;
 
       const result = await marketplaceApi.publishLayout(layoutId, {
-        assignedDevices: draft.assignedDevices
-          .split(',')
-          .map((d) => d.trim())
-          .filter(Boolean),
+        assignedDevices: parseAssignedDevices(draft.assignedDevices),
       });
 
-      localStorage.removeItem('aurify-builder-draft');
+      clearLocalDraft();
       setColumnHistory([]);
       setDraft(defaultDraft);
+      setSavedSnapshot(serializeDraft(defaultDraft));
+      setVisitedSteps(new Set([1]));
       setStepState(1);
       if (setEditingLayoutId) {
         setEditingLayoutId(undefined);
@@ -1017,7 +863,8 @@ export default function ScreenBuilderTab({
     }
   };
 
-  const resetForm = () => {
+  const resetForm = async () => {
+    if (!(await confirmLeave())) return;
     if (setEditingLayoutId) {
       setEditingLayoutId(undefined);
     }
@@ -1027,8 +874,10 @@ export default function ScreenBuilderTab({
     router.push(`?${params.toString()}`);
     setColumnHistory([]);
     setDraft(defaultDraft);
+    setSavedSnapshot(serializeDraft(defaultDraft));
+    setVisitedSteps(new Set([1]));
     setStep(1);
-    localStorage.removeItem('aurify-builder-draft');
+    clearLocalDraft();
     showMessage('Form reset. Ready to create a new screen config.', 'info');
   };
 
@@ -1056,7 +905,9 @@ export default function ScreenBuilderTab({
         <div className="flex gap-2">
           <button
             type="button"
-            onClick={() => setActiveTab('my-screens')}
+            onClick={async () => {
+              if (await confirmLeave()) setActiveTab('my-screens');
+            }}
             className="btn-secondary hidden sm:flex"
           >
             <Monitor className="h-4 w-4" />
@@ -1095,34 +946,42 @@ export default function ScreenBuilderTab({
       </div>
 
       <div className="flex items-center gap-0 overflow-x-auto rounded-2xl border border-slate-200 bg-slate-50/60 p-1">
-        {STEPS.map((s) => (
-          <React.Fragment key={s.id}>
-            <button
-              type="button"
-              onClick={() => setStep(s.id)}
-              className={`flex flex-1 items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-sm font-semibold transition-all whitespace-nowrap ${
-                step === s.id
-                  ? 'bg-white text-blue-700 shadow-sm'
-                  : step > s.id
-                    ? 'text-emerald-600'
-                    : 'text-slate-400 hover:text-slate-700'
-              }`}
-            >
-              <span
-                className={`flex h-6 w-6 items-center justify-center rounded-full text-xs font-bold ${
-                  step === s.id
-                    ? 'bg-blue-600 text-white'
-                    : step > s.id
-                      ? 'bg-emerald-500 text-white'
-                      : 'bg-slate-200 text-slate-500'
+        {STEPS.map((s) => {
+          const status = stepStatuses[s.id];
+          return (
+            <React.Fragment key={s.id}>
+              <button
+                type="button"
+                onClick={() => setStep(s.id)}
+                aria-current={status === 'current' ? 'step' : undefined}
+                aria-label={`Step ${s.id}: ${s.label}${
+                  status === 'complete' ? ' (complete)' : status === 'current' ? ' (current)' : ''
+                }`}
+                title={status === 'complete' ? 'Complete' : undefined}
+                className={`flex flex-1 items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-sm font-semibold transition-all whitespace-nowrap ${
+                  status === 'current'
+                    ? 'bg-white text-blue-700 shadow-sm'
+                    : status === 'complete'
+                      ? 'text-emerald-600 hover:text-emerald-700'
+                      : 'text-slate-400 hover:text-slate-700'
                 }`}
               >
-                {step > s.id ? <Check className="h-3 w-3" /> : s.id}
-              </span>
-              <span className="hidden sm:block">{s.label}</span>
-            </button>
-          </React.Fragment>
-        ))}
+                <span
+                  className={`flex h-6 w-6 items-center justify-center rounded-full text-xs font-bold ${
+                    status === 'current'
+                      ? 'bg-blue-600 text-white'
+                      : status === 'complete'
+                        ? 'bg-emerald-500 text-white'
+                        : 'bg-slate-200 text-slate-500'
+                  }`}
+                >
+                  {status === 'complete' ? <Check className="h-3 w-3" /> : s.id}
+                </span>
+                <span className="hidden sm:block">{s.label}</span>
+              </button>
+            </React.Fragment>
+          );
+        })}
       </div>
 
       <div className="grid gap-6 xl:grid-cols-[380px_1fr]">
@@ -1250,18 +1109,7 @@ export default function ScreenBuilderTab({
                     <button
                       key={l.id}
                       type="button"
-                      onClick={() => {
-                        const defaultColors = THEME_DEFAULTS[l.id] || THEME_DEFAULTS.theme1;
-                        const defaults = getDefaultColumns(l.id);
-                        setColumnHistory([]);
-                        setDraft({
-                          ...draft,
-                          selectedLayout: l.id,
-                          colorOverride: defaultColors,
-                          leftColumnOrder: defaults.left,
-                          rightColumnOrder: defaults.right,
-                        });
-                      }}
+                      onClick={() => selectTheme(l.id, l.label)}
                       className={`w-full flex items-center justify-between rounded-xl border-2 p-4 text-left transition-all ${
                         draft.selectedLayout === l.id
                           ? 'border-blue-500 bg-blue-50/50'
@@ -1397,13 +1245,43 @@ export default function ScreenBuilderTab({
                   </div>
                 </div>
 
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-3">
+                    {(
+                      [
+                        { key: 'showLogo', label: 'Show logo' },
+                        { key: 'showName', label: 'Show company name' },
+                      ] as const
+                    ).map((toggle) => (
+                      <label
+                        key={toggle.key}
+                        className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={draft[toggle.key]}
+                          onChange={(e) =>
+                            setDraft((prev) => ({ ...prev, [toggle.key]: e.target.checked }))
+                          }
+                          className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600 cursor-pointer"
+                        />
+                        {toggle.label}
+                      </label>
+                    ))}
+                  </div>
+                  <p className="text-[10px] text-slate-400 leading-relaxed">
+                    The company name from your profile is shown in place of the logo when the logo
+                    is hidden. Hide both to remove the logo area from the screen.
+                  </p>
+                </div>
+
                 <div className="pt-2">
                   <label className="mb-2 block text-xs font-semibold uppercase tracking-wide text-slate-500">
                     Visible Elements & Colors
                   </label>
                   <div className="flex flex-col gap-3">
-                    {COLOR_CATEGORIES.map((category) => {
-                      const widget = category.requiredWidget;
+                    {colorCategoriesForTheme(draft.selectedLayout).map((category) => {
+                      const widget = category.requiredWidget || '';
                       const hasWidget = !!widget;
                       const isRequired =
                         hasWidget && ['Spot Rates', 'Commodity Table', 'Footer'].includes(widget);
@@ -1688,27 +1566,25 @@ export default function ScreenBuilderTab({
             <div className="space-y-4">
               <h3 className="font-bold text-slate-800 text-sm">Go Live</h3>
 
-              {/* Resolution Toggle */}
               <div>
-                <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
-                  Resolution
-                </h4>
-                <div className="flex gap-2">
-                  {(['1920x1080', '3840x2160'] as const).map((res) => (
-                    <button
-                      key={res}
-                      type="button"
-                      onClick={() => setPreviewSize(res)}
-                      className={`flex-1 rounded-xl border-2 py-2 text-xs font-bold transition-all ${
-                        previewSize === res
-                          ? 'border-blue-500 bg-blue-50 text-blue-700'
-                          : 'border-slate-200 text-slate-500 hover:border-slate-300'
-                      }`}
-                    >
-                      {res === '1920x1080' ? 'Full HD' : '4K UHD'}
-                    </button>
-                  ))}
-                </div>
+                <label
+                  htmlFor="assignedDevicesInput"
+                  className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-500"
+                >
+                  Assigned Devices
+                </label>
+                <input
+                  id="assignedDevicesInput"
+                  className={inputClass}
+                  placeholder="e.g. Lobby TV, Counter TV"
+                  value={draft.assignedDevices}
+                  onChange={(e) =>
+                    setDraft((prev) => ({ ...prev, assignedDevices: e.target.value }))
+                  }
+                />
+                <p className="mt-1 text-[10px] text-slate-400">
+                  Optional. Separate device names with commas.
+                </p>
               </div>
 
               {/* Publish Checklist */}
@@ -1825,7 +1701,7 @@ export default function ScreenBuilderTab({
                 </button>
               )}
               <div className="text-xs font-semibold text-slate-400 uppercase tracking-wide ml-2">
-                {previewSize === '1920x1080' ? 'Full HD · 1080p' : '4K UHD · 2160p'}
+                Full HD · 1080p
               </div>
             </div>
           </div>
@@ -1867,7 +1743,9 @@ export default function ScreenBuilderTab({
                   <button
                     key={layout.layoutId}
                     type="button"
-                    onClick={() => {
+                    onClick={async () => {
+                      if (layout.layoutId === draft.layoutId) return;
+                      if (!(await confirmLeave())) return;
                       if (setEditingLayoutId) {
                         setEditingLayoutId(layout.layoutId);
                       }

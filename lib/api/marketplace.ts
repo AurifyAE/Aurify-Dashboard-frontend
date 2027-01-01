@@ -60,6 +60,16 @@ export interface ScreenLayout {
   assignedDevices?: string[];
 }
 
+/** One entry from a layout's publish history (newest first, max 20). */
+export interface LayoutVersion {
+  version: number;
+  createdAt: string;
+  name: string;
+  screenSlug: string;
+  /** Theme layout of the snapshot (snapshot.header.layout). */
+  theme: string;
+}
+
 export interface MerchantNews {
   _id: string;
   title: string;
@@ -128,6 +138,13 @@ export const marketplaceApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  layoutVersions: (layoutId: string) =>
+    request<LayoutVersion[]>(`/layouts/${encodeURIComponent(layoutId)}/versions`),
+  restoreLayoutVersion: (layoutId: string, version: number) =>
+    request<ScreenLayout>(
+      `/layouts/${encodeURIComponent(layoutId)}/versions/${encodeURIComponent(String(version))}/restore`,
+      { method: 'POST' }
+    ),
   commodities: () => request<MerchantCommodity[]>('/merchant-commodities'),
   saveCommodity: (body: unknown, id?: string) =>
     request<MerchantCommodity>(id ? `/merchant-commodities/${id}` : '/merchant-commodities', {
