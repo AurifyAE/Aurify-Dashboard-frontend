@@ -31,6 +31,10 @@ jobs:
           NEXT_PUBLIC_SOCKET_SECRET_KEY: ${{ secrets.NEXT_PUBLIC_SOCKET_SECRET_KEY }}
         run: npm run build
 
+      # The server runs `npm ci` itself, so don't upload ~900MB of node_modules.
+      - name: Trim Upload
+        run: rm -rf node_modules .next/cache
+
       - name: Upload Project
         uses: appleboy/scp-action@v0.1.7
         with:
